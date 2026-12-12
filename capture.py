@@ -7,23 +7,26 @@ import asyncio
 import sys
 from pathlib import Path
 
-from playwright.async_api import async_playwright
+from playwright.async_api import ViewportSize, async_playwright
 
-VIEWPORT = {"width": 1280, "height": 800}
+from marks import draw_marks, find_interactive_elements
+
+VIEWPORT: ViewportSize = {"width": 1280, "height": 800}
 TIMEOUT_MS = 30_000
 OUTPUT_DIR = Path(__file__).parent / "output"
 
 
-async def capture_page(url: str, headless: bool = True) -> tuple[bytes, str]:
-    """Open `url` in Chromium and return (screenshot as PNG bytes, page HTML)."""
+async def capture_page(url: str, headless: bool = True) -> tuple[bytes, str, list[dict]]:
+    """Open `url` in Chromium and return (screenshot as PNG bytes, page HTML, interactive elements)."""
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=headless)
         try:
             page = await browser.new_page(viewport=VIEWPORT)
             await page.goto(url, wait_until="load", timeout=TIMEOUT_MS)
             screenshot = await page.screenshot()
+            elements = await find_interactive_elements(page)
             html = await page.content()
-            return screenshot, html
+            return screenshot, html, elements
         finally:
             await browser.close()
 
@@ -35,12 +38,18 @@ def main() -> None:
         sys.exit(1)
     url = sys.argv[1]
 
-    screenshot, html = asyncio.run(capture_page(url))
+    screenshot, html, elements = asyncio.run(capture_page(url))
+    marked = draw_marks(screenshot, elements)
 
     OUTPUT_DIR.mkdir(exist_ok=True)
     (OUTPUT_DIR / "screenshot.png").write_bytes(screenshot)
+    (OUTPUT_DIR / "marked.png").write_bytes(marked)
     (OUTPUT_DIR / "page.html").write_text(html, encoding="utf-8")
-    print(f"Saved screenshot.png and page.html to {OUTPUT_DIR}")
+
+    for element in elements:
+        print(f'[{element["id"]}] {element["kind"]} "{element["text"]}"')
+    print(f"Found {len(elements)} interactive elements.")
+    print(f"Saved screenshot.png, marked.png and page.html to {OUTPUT_DIR}")
 
 
 if __name__ == "__main__":
