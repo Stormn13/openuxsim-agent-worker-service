@@ -7,13 +7,20 @@ import asyncio
 import sys
 from pathlib import Path
 
-from playwright.async_api import ViewportSize, async_playwright
+from playwright.async_api import Page, ViewportSize, async_playwright
 
 from marks import draw_marks, find_interactive_elements
 
 VIEWPORT: ViewportSize = {"width": 1280, "height": 800}
 TIMEOUT_MS = 30_000
 OUTPUT_DIR = Path(__file__).parent / "output"
+
+
+async def observe(page: Page) -> tuple[bytes, list[dict]]:
+    """Take a screenshot of what is on screen right now and find the interactive elements on it."""
+    screenshot = await page.screenshot()
+    elements = await find_interactive_elements(page)
+    return screenshot, elements
 
 
 async def capture_page(url: str, headless: bool = True) -> tuple[bytes, str, list[dict]]:
@@ -23,8 +30,7 @@ async def capture_page(url: str, headless: bool = True) -> tuple[bytes, str, lis
         try:
             page = await browser.new_page(viewport=VIEWPORT)
             await page.goto(url, wait_until="load", timeout=TIMEOUT_MS)
-            screenshot = await page.screenshot()
-            elements = await find_interactive_elements(page)
+            screenshot, elements = await observe(page)
             html = await page.content()
             return screenshot, html, elements
         finally:
