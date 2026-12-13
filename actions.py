@@ -5,26 +5,51 @@ in exactly this shape, so whoever decides (a person now, a model later) uses the
 """
 
 from playwright.async_api import Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 SETTLE_MS = 1000  # pause after each action so the page can react, like a person waiting
 TYPING_DELAY_MS = 100  # pause between keystrokes, roughly human typing speed
+FOCUS_TIMEOUT_MS = 3000  # how long to wait, after clicking, for a text cursor to appear in a field
+
+# True when the keyboard cursor is in something you can type into.
+CURSOR_IN_FIELD_JS = """() => {
+  const el = document.activeElement;
+  return !!el && (el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA");
+}"""
 LOAD_TIMEOUT_MS = 30_000
 
 
 async def perform_action(page: Page, elements: list[dict], action: dict) -> str:
     """Carry out one action on the page and return a short description of what was done."""
     kind = action["type"]
+    if kind == "type" and not action.get("text"):
+        raise ValueError("type needs the text to type")
 
-    if kind in ("click", "type"):
+    if kind == "type" and action.get("id") is None:
+        # No element given: type wherever the cursor already is, like a person who just clicked a field.
+        if not await page.evaluate(CURSOR_IN_FIELD_JS):
+            raise ValueError("no text field has the cursor, so give the number of the field to type into")
+        await page.keyboard.type(action["text"], delay=TYPING_DELAY_MS)
+        description = f'typed "{action["text"]}" where the cursor was'
+
+    elif kind in ("click", "type"):
+        if action.get("id") is None:
+            raise ValueError("click needs the number of the element to click")
         element = next((e for e in elements if e["id"] == action["id"]), None)
         if element is None:
-            raise ValueError(f'No element [{action["id"]}] on screen')
+            raise ValueError(f'there is no element [{action["id"]}] on screen')
         x = element["x"] + element["width"] / 2
         y = element["y"] + element["height"] / 2
         await page.mouse.move(x, y, steps=10)  # glide there so hover menus open, like a real mouse
         await page.mouse.click(x, y)
         label = f'[{element["id"]}] {element["kind"]} "{element["text"]}"'
         if kind == "type":
+            # Like a person, wait to see the cursor in a field before typing; keys sent too early
+            # (while a search pop-up is still opening, say) are lost.
+            try:
+                await page.wait_for_function(CURSOR_IN_FIELD_JS, timeout=FOCUS_TIMEOUT_MS)
+            except PlaywrightTimeoutError:
+                raise ValueError(f"clicked {label} but no text field took the cursor") from None
             await page.keyboard.type(action["text"], delay=TYPING_DELAY_MS)
             description = f'typed "{action["text"]}" into {label}'
         else:

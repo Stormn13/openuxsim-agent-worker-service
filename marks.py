@@ -21,17 +21,8 @@ FIND_ELEMENTS_JS = """
   const vh = window.innerHeight;
   const boxes = new Map();  // element -> the area of the screen where it can be clicked
 
-  // The outermost interactive element around `el` (a <button> inside an <a> counts as the <a>).
-  const outermost = (el) => {
-    let up;
-    while ((up = el.parentElement?.closest(SELECTOR))) el = up;
-    return el;
-  };
-
   // Pass 1: walk the page's links, buttons and fields.
   for (const el of document.querySelectorAll(SELECTOR)) {
-    if (outermost(el) !== el) continue;
-
     // Too small to see, or outside the visible window.
     const box = el.getBoundingClientRect();
     if (box.width < 2 || box.height < 2) continue;
@@ -50,17 +41,28 @@ FIND_ELEMENTS_JS = """
     boxes.set(el, { left: box.left, top: box.top, right: box.right, bottom: box.bottom });
   }
 
+  // An element that contains other clickable things is a container (a pop-up's backdrop, a card
+  // with buttons inside), not a target: keep only the innermost ones. A <button> inside an <a>
+  // becomes just the <button>, and clicking it still follows the link.
+  const isContainer = (el) => [...boxes.keys()].some((other) => other !== el && el.contains(other));
+  for (const el of [...boxes.keys()]) {
+    if (isContainer(el)) boxes.delete(el);
+  }
+
   // Pass 2: some links are bigger than their own box (sites often stretch an invisible layer
   // over a whole card). Probe the screen every STEP pixels and add anything clickable we missed,
   // using the area where it was hit as its box.
   const STEP = 20;
   const extra = new Map();
+  const containers = new Set();
   for (let y = STEP / 2; y < vh; y += STEP) {
     for (let x = STEP / 2; x < vw; x += STEP) {
-      const hit = document.elementFromPoint(x, y)?.closest(SELECTOR);
-      if (!hit) continue;
-      const el = outermost(hit);
-      if (boxes.has(el)) continue;
+      const el = document.elementFromPoint(x, y)?.closest(SELECTOR);
+      if (!el || boxes.has(el) || containers.has(el)) continue;
+      if (!extra.has(el) && isContainer(el)) {
+        containers.add(el);
+        continue;
+      }
       const cell = { left: x - STEP / 2, top: y - STEP / 2, right: x + STEP / 2, bottom: y + STEP / 2 };
       const b = extra.get(el);
       extra.set(el, b ? {
@@ -78,7 +80,7 @@ FIND_ELEMENTS_JS = """
     el.getAttribute("placeholder") ||
     (el.type === "password" ? "" : el.value) ||
     el.getAttribute("title") ||
-    el.querySelector("img")?.alt ||
+    [...el.querySelectorAll("img")].map((img) => img.alt).find(Boolean) ||
     el.querySelector("svg title")?.textContent ||
     el.querySelector("[aria-label]")?.getAttribute("aria-label") ||
     ""
