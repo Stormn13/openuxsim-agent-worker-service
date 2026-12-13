@@ -1,15 +1,18 @@
 """Step 2.2: connect a model. It looks at the marked screenshot and decides the next action.
+Step 3.1: optionally as a persona, on their own device and internet speed, who gets frustrated and
+gives up as that person would.
 
 Run it:  python agent.py https://react.dev "Find the documentation page for the useState hook"
+         python agent.py https://react.dev "Find the documentation page for the useState hook" --persona margaret
 
 Works with any OpenAI-compatible API. By default it uses a local Ollama model. To switch provider,
 set MODEL_BASE_URL, MODEL_API_KEY and MODEL_NAME (for example to OpenRouter, Groq or OpenAI).
 """
 
+import argparse
 import asyncio
 import base64
 import os
-import sys
 from dataclasses import dataclass
 from typing import Literal
 
@@ -21,14 +24,17 @@ from pydantic import BaseModel, Field, SecretStr
 
 from actions import perform_action
 from capture import OUTPUT_DIR, TIMEOUT_MS, VIEWPORT, observe
+from device import page_load, simulate_device
 from marks import draw_marks
 from memory import Step, count_repeats, describe_change, format_history
+from personas import PATIENCE_LIMITS, Persona, describe_persona, load_persona
 
 MODEL_BASE_URL = os.environ.get("MODEL_BASE_URL", "http://localhost:11434/v1")
 MODEL_API_KEY = os.environ.get("MODEL_API_KEY", "ollama")  # Ollama ignores it, but the client needs one
 MODEL_NAME = os.environ.get("MODEL_NAME", "qwen3-vl:4b-instruct")
-MAX_STEPS = 15
+MAX_STEPS = 15  # without a persona; a persona's patience sets its own limit
 REPEAT_LIMIT = 4  # stop as "stuck" once the same action has changed nothing this many times in a row
+FED_UP_STEPS = 2  # a persona leaves once frustration is at its limit this many steps in a row
 HEADLESS = True  # set to False to watch the browser window while the agent works
 MAX_ANSWER_TOKENS = 500  # a normal answer is ~100 tokens; this stops a model that gets stuck repeating itself
 
@@ -50,7 +56,14 @@ Choose exactly one action per turn:
 Only use numbers from the current list. Numbers change after every action.
 "Steps so far" shows what you did, what happened after, and why you did it. If an action
 changed nothing, doing it again will not help: try something else.
-Write your thought first: what you see, and why you pick this action."""
+Also rate your `frustration` right now, as you would really feel, based on what has happened so far:
+- 0-2: going fine
+- 3-4: a small annoyance, like a detour, a slow page, or having to scroll to find something
+- 5-6: clearly annoyed, like a dead end, an action that did nothing, a very slow page, or not
+  knowing where to go
+- 7-8: very annoyed after several problems
+- 9-10: fed up and about to leave the website
+Most pages load in 1-3 seconds. Write your thought first: what you see, how you feel about it, and why you pick this action."""
 
 
 # One shape per action, each with exactly the fields it needs. Once the model picks "type" it
@@ -90,7 +103,8 @@ class GiveUp(BaseModel):
 class Decision(BaseModel):
     """The model's answer for one step. `thought` comes first so the model reasons before it chooses."""
 
-    thought: str = Field(description="What you see and why you choose this action")
+    thought: str = Field(description="What you see, how you feel about it, and why you choose this action")
+    frustration: int = Field(ge=0, le=10, description="How frustrated you feel right now: 0 calm, 10 about to leave")
     action: Click | TypeText | PressEnter | Scroll | Back | Done | GiveUp = Field(discriminator="type")
 
 
@@ -105,9 +119,10 @@ LLM = ChatOpenAI(
 
 
 async def decide_action(
-    goal: str, url: str, marked_screenshot: bytes, elements: list[dict], history: list[Step]
+    goal: str, url: str, marked_screenshot: bytes, elements: list[dict], history: list[Step],
+    persona: Persona | None = None,
 ) -> Decision:
-    """Ask the model for the next action, given the goal, the screen and what was done so far."""
+    """Ask the model for the next action, given the goal, the screen, what was done so far and who is browsing."""
     element_list = "\n".join(f'[{e["id"]}] {e["kind"]} "{e["text"]}"' for e in elements) or "(none)"
     steps_so_far = format_history(history)
     image = base64.b64encode(marked_screenshot).decode("ascii")
@@ -139,38 +154,59 @@ async def decide_action(
 
     # Small models sometimes ramble or break the format, so retry up to 3 times.
     model = LLM.with_structured_output(schema, method="json_schema").with_retry(stop_after_attempt=3)
-    result = await model.ainvoke([SystemMessage(content=SYSTEM_PROMPT), message])
+    instructions = f"{describe_persona(persona)}\n\n{SYSTEM_PROMPT}" if persona else SYSTEM_PROMPT
+    result = await model.ainvoke([SystemMessage(content=instructions), message])
     return Decision.model_validate(result)
 
 
 @dataclass
 class RunResult:
-    status: str  # how the run ended: done, give_up, stuck or step_limit
+    status: str  # how the run ended: done, give_up, frustrated, stuck or step_limit
     steps: int  # how many times the model was asked for an action
     url: str  # the page the agent ended on
 
 
-async def run_agent(url: str, goal: str, max_steps: int = MAX_STEPS) -> RunResult:
-    """Open `url` and let the model drive: observe, decide, act, until done, give up, stuck or the step limit."""
+async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunResult:
+    """Open `url` and let the model drive: observe, decide, act, until done, give up, frustrated,
+    stuck or the step limit. A persona's patience sets the step limit and the frustration it quits at."""
+    max_steps, quit_at = MAX_STEPS, None  # without a persona: no frustration limit
+    if persona:
+        limits = PATIENCE_LIMITS[persona.patience]
+        max_steps, quit_at = limits["max_steps"], limits["quit_at"]
+        print(f"Persona: {persona.name}, {persona.age}, tech comfort {persona.tech_comfort}, "
+              f"patience {persona.patience} (quits at frustration {quit_at} or after {max_steps} steps), "
+              f"{persona.device} computer, {persona.connection} internet")
     OUTPUT_DIR.mkdir(exist_ok=True)
     for old in OUTPUT_DIR.glob("step_*.png"):
         old.unlink()
     history: list[Step] = []
     before_url = ""  # the screen the last action was chosen on, to see what that action changed
     before_elements: list[dict] = []
+    fed_up = 0  # steps in a row with frustration at the persona's limit
+    last_load = None  # which page load was on screen last step, to spot a newly loaded page
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=HEADLESS)
         try:
             page = await browser.new_page(viewport=VIEWPORT)
+            if persona:
+                await simulate_device(page, persona.device, persona.connection)
             await page.goto(url, wait_until="load", timeout=TIMEOUT_MS)
 
             for step in range(1, max_steps + 1):
                 screenshot, elements = await observe(page)
 
+                # A screenshot cannot show waiting, so when a new page has loaded, say how long it took.
+                load, seconds = await page_load(page)
+                load_time = f"it took {seconds:.1f} s to load" if load != last_load and seconds else ""
+                last_load = load
+                current_page = f"{page.url} ({load_time})" if load_time else page.url
+
                 # Now that we see the new screen, note what the last action changed.
                 if history:
                     history[-1].outcome = describe_change(before_url, before_elements, page.url, elements)
+                    if load_time:
+                        history[-1].outcome += f" ({load_time})"
                     print(f"Outcome: {history[-1].outcome}")
                     if count_repeats(history) >= REPEAT_LIMIT:
                         print(f"\nStopped: stuck, the same action changed nothing {REPEAT_LIMIT} times in a row.")
@@ -180,13 +216,20 @@ async def run_agent(url: str, goal: str, max_steps: int = MAX_STEPS) -> RunResul
                 marked = draw_marks(screenshot, elements)
                 (OUTPUT_DIR / f"step_{step:02d}.png").write_bytes(marked)
 
-                decision = await decide_action(goal, page.url, marked, elements, history)
-                print(f"\n--- Step {step}: {page.url}")
+                decision = await decide_action(goal, current_page, marked, elements, history, persona)
+                print(f"\n--- Step {step}: {current_page}")
                 print(f"Thought: {decision.thought}")
+                print(f"Frustration: {decision.frustration}/10")
                 action = decision.action.model_dump()
                 if action["type"] in ("done", "give_up"):
                     print(f"Result: {action['type']}")
                     return RunResult(action["type"], step, page.url)
+                # Reaching the goal counts even when annoyed. Otherwise a persona leaves once it stays
+                # fed up; one high score alone is often just the model being noisy.
+                fed_up = fed_up + 1 if quit_at is not None and decision.frustration >= quit_at else 0
+                if fed_up >= FED_UP_STEPS:
+                    print(f"\nStopped: too frustrated (at or above {quit_at}/10 for {FED_UP_STEPS} steps), so they left.")
+                    return RunResult("frustrated", step, page.url)
 
                 # A failed action (no cursor in a field, say) is reported back to the model, not fatal.
                 try:
@@ -194,7 +237,7 @@ async def run_agent(url: str, goal: str, max_steps: int = MAX_STEPS) -> RunResul
                 except (ValueError, PlaywrightError) as error:
                     result = f"tried to {action['type']} but it failed: {error}"
                 print(f"Action: {result}")
-                history.append(Step(thought=decision.thought, action=result))
+                history.append(Step(thought=decision.thought, action=result, frustration=decision.frustration))
 
             print(f"\nStopped: reached the limit of {max_steps} steps.")
             return RunResult("step_limit", max_steps, page.url)
@@ -203,7 +246,9 @@ async def run_agent(url: str, goal: str, max_steps: int = MAX_STEPS) -> RunResul
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print('Usage: python agent.py <url> "<goal>"')
-        sys.exit(1)
-    asyncio.run(run_agent(sys.argv[1], sys.argv[2]))
+    parser = argparse.ArgumentParser(description="Let a model browse a website to reach a goal.")
+    parser.add_argument("url", help="where to start, e.g. https://react.dev")
+    parser.add_argument("goal", help='what to achieve, e.g. "Find the useState docs"')
+    parser.add_argument("--persona", help="name of a persona in personas.json, e.g. margaret")
+    args = parser.parse_args()
+    asyncio.run(run_agent(args.url, args.goal, load_persona(args.persona) if args.persona else None))

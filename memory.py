@@ -17,6 +17,7 @@ class Step:
     thought: str  # why the model chose the action
     action: str  # what was done, for example 'clicked [3] link "Learn"'
     outcome: str = ""  # what happened, filled in once we have seen the next screen
+    frustration: int = 0  # how frustrated the persona felt when choosing it (0 calm, 10 about to leave)
 
 
 def describe_change(old_url: str, old_elements: list[dict], new_url: str, new_elements: list[dict]) -> str:
@@ -47,7 +48,7 @@ def format_history(history: list[Step]) -> str:
     for number, step in enumerate(history, start=1):
         lines.append(f"{number}. {step.action} -> {step.outcome}")
         if number > len(history) - RECENT_THOUGHTS:
-            lines.append(f"   (why: {step.thought[:THOUGHT_CHARS]})")
+            lines.append(f"   (why: {step.thought[:THOUGHT_CHARS]}; frustration {step.frustration}/10)")
     repeats = count_repeats(history)
     if repeats >= REPEAT_WARNING:
         lines.append(f"Warning: you did the same thing {repeats} times in a row and nothing changed. "

@@ -1,0 +1,41 @@
+[
+  {
+    "name": "Margaret",
+    "age": 68,
+    "background": "Retired schoolteacher who uses an old laptop for email, news and video calls with family",
+    "tech_comfort": "low",
+    "patience": "high",
+    "habits": "Reads everything on the page carefully before clicking; avoids icons that have no words",
+    "device": "slow",
+    "connection": "average",
+    "theme": "light",
+    "motion": "minimal",
+    "visual_taste": "Large, clear text and calm colours; dislikes clutter, pop-ups and flashy effects"
+  },
+  {
+    "name": "Arjun",
+    "age": 24,
+    "background": "Software developer who uses dozens of websites and tools every day",
+    "tech_comfort": "high",
+    "patience": "low",
+    "habits": "Skims, uses search first, and expects to reach anything in a few clicks",
+    "device": "fast",
+    "connection": "fast",
+    "theme": "dark",
+    "motion": "moderate",
+    "visual_taste": "Clean, modern and dense; likes dark themes and subtle, quick animations"
+  },
+  {
+    "name": "Priya",
+    "age": 41,
+    "background": "Nurse checking something quickly on the ward computer, on the busy hospital network, during her break",
+    "tech_comfort": "medium",
+    "patience": "medium",
+    "habits": "Scans headings and big buttons; reads only when she is unsure",
+    "device": "average",
+    "connection": "slow",
+    "theme": "any",
+    "motion": "moderate",
+    "visual_taste": "Friendly and simple; bright colours are fine if things are easy to find"
+  }
+]

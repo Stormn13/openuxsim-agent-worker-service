@@ -77,6 +77,7 @@ FIND_ELEMENTS_JS = """
   const labelOf = (el) => (
     el.innerText ||
     el.getAttribute("aria-label") ||
+    [...(el.labels || [])].map((label) => label.innerText.trim()).find(Boolean) ||  // a form field's <label>
     el.getAttribute("placeholder") ||
     (el.type === "password" ? "" : el.value) ||
     el.getAttribute("title") ||
