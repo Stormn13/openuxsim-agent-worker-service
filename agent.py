@@ -10,6 +10,7 @@ import asyncio
 import base64
 import os
 import sys
+from dataclasses import dataclass
 from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -21,11 +22,14 @@ from pydantic import BaseModel, Field, SecretStr
 from actions import perform_action
 from capture import OUTPUT_DIR, TIMEOUT_MS, VIEWPORT, observe
 from marks import draw_marks
+from memory import Step, count_repeats, describe_change, format_history
 
 MODEL_BASE_URL = os.environ.get("MODEL_BASE_URL", "http://localhost:11434/v1")
 MODEL_API_KEY = os.environ.get("MODEL_API_KEY", "ollama")  # Ollama ignores it, but the client needs one
 MODEL_NAME = os.environ.get("MODEL_NAME", "qwen3-vl:4b-instruct")
 MAX_STEPS = 15
+REPEAT_LIMIT = 4  # stop as "stuck" once the same action has changed nothing this many times in a row
+HEADLESS = True  # set to False to watch the browser window while the agent works
 MAX_ANSWER_TOKENS = 500  # a normal answer is ~100 tokens; this stops a model that gets stuck repeating itself
 
 SYSTEM_PROMPT = """You are a person using a website to reach a goal.
@@ -42,6 +46,8 @@ Choose exactly one action per turn:
 - give_up: you cannot see any way to reach the goal
 
 Only use numbers from the current list. Numbers change after every action.
+"Steps so far" shows what you did, what happened after, and why you did it. If an action
+changed nothing, doing it again will not help: try something else.
 Write your thought first: what you see, and why you pick this action."""
 
 
@@ -93,17 +99,18 @@ LLM = ChatOpenAI(
 
 
 async def decide_action(
-    goal: str, url: str, marked_screenshot: bytes, elements: list[dict], history: list[str]
+    goal: str, url: str, marked_screenshot: bytes, elements: list[dict], history: list[Step]
 ) -> Decision:
     """Ask the model for the next action, given the goal, the screen and what was done so far."""
     element_list = "\n".join(f'[{e["id"]}] {e["kind"]} "{e["text"]}"' for e in elements) or "(none)"
-    steps_so_far = "\n".join(f"{n}. {step}" for n, step in enumerate(history, start=1)) or "none yet"
+    steps_so_far = format_history(history)
     image = base64.b64encode(marked_screenshot).decode("ascii")
 
     message = HumanMessage(content=[
         {"type": "text", "text": (
             f"Goal: {goal}\nCurrent page: {url}\n\n"
-            f"Steps so far:\n{steps_so_far}\n\nClickable elements:\n{element_list}"
+            f"Steps so far (what you did -> what happened):\n{steps_so_far}\n\n"
+            f"Clickable elements:\n{element_list}"
         )},
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image}"}},
     ])
@@ -130,21 +137,40 @@ async def decide_action(
     return Decision.model_validate(result)
 
 
-async def run_agent(url: str, goal: str, max_steps: int = MAX_STEPS) -> None:
-    """Open `url` and let the model drive: observe, decide, act, until done, give up or the step limit."""
+@dataclass
+class RunResult:
+    status: str  # how the run ended: done, give_up, stuck or step_limit
+    steps: int  # how many times the model was asked for an action
+    url: str  # the page the agent ended on
+
+
+async def run_agent(url: str, goal: str, max_steps: int = MAX_STEPS) -> RunResult:
+    """Open `url` and let the model drive: observe, decide, act, until done, give up, stuck or the step limit."""
     OUTPUT_DIR.mkdir(exist_ok=True)
     for old in OUTPUT_DIR.glob("step_*.png"):
         old.unlink()
-    history: list[str] = []
+    history: list[Step] = []
+    before_url = ""  # the screen the last action was chosen on, to see what that action changed
+    before_elements: list[dict] = []
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser = await p.chromium.launch(headless=HEADLESS)
         try:
             page = await browser.new_page(viewport=VIEWPORT)
             await page.goto(url, wait_until="load", timeout=TIMEOUT_MS)
 
             for step in range(1, max_steps + 1):
                 screenshot, elements = await observe(page)
+
+                # Now that we see the new screen, note what the last action changed.
+                if history:
+                    history[-1].outcome = describe_change(before_url, before_elements, page.url, elements)
+                    print(f"Outcome: {history[-1].outcome}")
+                    if count_repeats(history) >= REPEAT_LIMIT:
+                        print(f"\nStopped: stuck, the same action changed nothing {REPEAT_LIMIT} times in a row.")
+                        return RunResult("stuck", step - 1, page.url)
+                before_url, before_elements = page.url, elements
+
                 marked = draw_marks(screenshot, elements)
                 (OUTPUT_DIR / f"step_{step:02d}.png").write_bytes(marked)
 
@@ -154,7 +180,7 @@ async def run_agent(url: str, goal: str, max_steps: int = MAX_STEPS) -> None:
                 action = decision.action.model_dump()
                 if action["type"] in ("done", "give_up"):
                     print(f"Result: {action['type']}")
-                    return
+                    return RunResult(action["type"], step, page.url)
 
                 # A failed action (no cursor in a field, say) is reported back to the model, not fatal.
                 try:
@@ -162,9 +188,10 @@ async def run_agent(url: str, goal: str, max_steps: int = MAX_STEPS) -> None:
                 except (ValueError, PlaywrightError) as error:
                     result = f"tried to {action['type']} but it failed: {error}"
                 print(f"Action: {result}")
-                history.append(result)
+                history.append(Step(thought=decision.thought, action=result))
 
             print(f"\nStopped: reached the limit of {max_steps} steps.")
+            return RunResult("step_limit", max_steps, page.url)
         finally:
             await browser.close()
 
