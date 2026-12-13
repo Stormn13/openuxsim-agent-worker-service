@@ -11,7 +11,7 @@ import sys
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
-from actions import perform_action
+from actions import NetworkActivity, perform_action, settle
 from capture import OUTPUT_DIR, TIMEOUT_MS, VIEWPORT, observe
 from marks import draw_marks
 
@@ -29,6 +29,7 @@ async def play(url: str) -> None:
         browser = await p.chromium.launch(headless=HEADLESS)
         try:
             page = await browser.new_page(viewport=VIEWPORT)
+            network = NetworkActivity(page)
             await page.goto(url, wait_until="load", timeout=TIMEOUT_MS)
             step = 0
             while True:
@@ -65,7 +66,8 @@ async def play(url: str) -> None:
                     else:
                         print(HELP)
                         continue
-                    print(await perform_action(page, elements, action))
+                    done = await perform_action(page, elements, action)
+                    print(f"{done} (the page was busy for {await settle(page, network):.1f} s)")
                     step += 1
                 except (ValueError, PlaywrightError) as error:
                     print(f"Could not do that: {error}")

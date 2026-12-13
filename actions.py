@@ -2,12 +2,23 @@
 
 An action is a small dict, for example {"type": "click", "id": 7}. Later the model will answer
 in exactly this shape, so whoever decides (a person now, a model later) uses the same hands.
+
+Step 3.2: after an action, settle() waits until the page has finished reacting and says how long
+that took, so slow pages and slow devices can be felt and measured.
 """
 
-from playwright.async_api import Page
+import time
+
+from playwright.async_api import Page, Request
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-SETTLE_MS = 1000  # pause after each action so the page can react, like a person waiting
+SETTLE_MS = 1000  # always pause this long after an action so the page can react, like a person waiting
+QUIET_S = 0.5  # the page has finished once no download has been running for this long
+MAX_WAIT_S = 20  # stop waiting after this long and carry on with whatever is on screen
+NOTICE_WAIT_S = 1.0  # a person notices waits from about this long; shorter ones are not mentioned
+# Downloads a person does not wait for: connections that stay open, streaming video or sound,
+# and pages fetched ahead of time in case they are opened next.
+NOT_WAITED_FOR = {"websocket", "eventsource", "media", "ping", "prefetch"}
 TYPING_DELAY_MS = 100  # pause between keystrokes, roughly human typing speed
 FOCUS_TIMEOUT_MS = 3000  # how long to wait, after clicking, for a text cursor to appear in a field
 
@@ -25,8 +36,55 @@ TEXT_FIELD_KINDS = {
 }
 
 
+class NetworkActivity:
+    """Keeps track of the page's downloads that are still running, and when that last changed.
+    Create it right after opening the page, so it sees every download from then on."""
+
+    def __init__(self, page: Page) -> None:
+        self.running: set[Request] = set()
+        self.last_change = time.perf_counter()
+        page.on("request", self._started)
+        page.on("requestfinished", self._ended)
+        page.on("requestfailed", self._ended)
+
+    def _started(self, request: Request) -> None:
+        if request.resource_type in NOT_WAITED_FOR or request.headers.get("purpose") == "prefetch":
+            return
+        self.running.add(request)
+        self.last_change = time.perf_counter()
+
+    def _ended(self, request: Request) -> None:
+        if request in self.running:
+            self.running.discard(request)
+            self.last_change = time.perf_counter()
+
+
+async def settle(page: Page, network: NetworkActivity, started: float | None = None) -> float:
+    """Wait like a person until the page has finished reacting: at least SETTLE_MS, then until no
+    download has run for QUIET_S. Return how many seconds the page was busy since `started`
+    (default: now), at most MAX_WAIT_S."""
+    started = time.perf_counter() if started is None else started
+    await page.wait_for_timeout(SETTLE_MS)
+    while time.perf_counter() - started < MAX_WAIT_S:
+        if not network.running and time.perf_counter() - network.last_change >= QUIET_S:
+            break
+        await page.wait_for_timeout(100)
+    busy_until = time.perf_counter() if network.running else network.last_change
+    return min(max(busy_until - started, 0.0), MAX_WAIT_S)
+
+
+def describe_wait(seconds: float) -> str:
+    """Put a wait into words for the model, or "" if it was too short for a person to notice."""
+    if seconds >= MAX_WAIT_S:
+        return f"still loading after {MAX_WAIT_S} s"
+    if seconds >= NOTICE_WAIT_S:
+        return f"it took {seconds:.1f} s to load"
+    return ""
+
+
 async def perform_action(page: Page, elements: list[dict], action: dict) -> str:
-    """Carry out one action on the page and return a short description of what was done."""
+    """Carry out one action on the page and return a short description of what was done.
+    It does not wait for the page to react: call settle() after it for that."""
     kind = action["type"]
     if kind == "type" and not action.get("text"):
         raise ValueError("type needs the text to type")
@@ -85,12 +143,10 @@ async def perform_action(page: Page, elements: list[dict], action: dict) -> str:
         description = f'scrolled {action["direction"]}'
 
     elif kind == "back":
-        await page.go_back(wait_until="load", timeout=LOAD_TIMEOUT_MS)
+        await page.go_back(wait_until="commit", timeout=LOAD_TIMEOUT_MS)  # settle() waits for the rest
         description = "went back"
 
     else:
         raise ValueError(f"Unknown action type: {kind}")
 
-    await page.wait_for_timeout(SETTLE_MS)
-    await page.wait_for_load_state("load", timeout=LOAD_TIMEOUT_MS)
     return description

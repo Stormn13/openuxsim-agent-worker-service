@@ -1,6 +1,8 @@
 """Step 2.2: connect a model. It looks at the marked screenshot and decides the next action.
 Step 3.1: optionally as a persona, on their own device and internet speed, who gets frustrated and
 gives up as that person would.
+Step 3.2: the browser uses the persona's dark mode and reduced-motion settings, every action is
+timed, and the first page's look is measured (brightness, dark mode, animations).
 
 Run it:  python agent.py https://react.dev "Find the documentation page for the useState hook"
          python agent.py https://react.dev "Find the documentation page for the useState hook" --persona margaret
@@ -13,6 +15,7 @@ import argparse
 import asyncio
 import base64
 import os
+import time
 from dataclasses import dataclass
 from typing import Literal
 
@@ -22,9 +25,10 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 from pydantic import BaseModel, Field, SecretStr
 
-from actions import perform_action
+from actions import NetworkActivity, describe_wait, perform_action, settle
+from appearance import measure_appearance
 from capture import OUTPUT_DIR, TIMEOUT_MS, VIEWPORT, observe
-from device import page_load, simulate_device
+from device import simulate_device
 from marks import draw_marks
 from memory import Step, count_repeats, describe_change, format_history
 from personas import PATIENCE_LIMITS, Persona, describe_persona, load_persona
@@ -175,7 +179,8 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
         max_steps, quit_at = limits["max_steps"], limits["quit_at"]
         print(f"Persona: {persona.name}, {persona.age}, tech comfort {persona.tech_comfort}, "
               f"patience {persona.patience} (quits at frustration {quit_at} or after {max_steps} steps), "
-              f"{persona.device} computer, {persona.connection} internet")
+              f"{persona.device} computer, {persona.connection} internet, "
+              f"{persona.theme} theme, {persona.motion} motion")
     OUTPUT_DIR.mkdir(exist_ok=True)
     for old in OUTPUT_DIR.glob("step_*.png"):
         old.unlink()
@@ -183,30 +188,39 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
     before_url = ""  # the screen the last action was chosen on, to see what that action changed
     before_elements: list[dict] = []
     fed_up = 0  # steps in a row with frustration at the persona's limit
-    last_load = None  # which page load was on screen last step, to spot a newly loaded page
+
+    # The persona's computer settings that websites can read. A theme of "any" gets the usual default.
+    color_scheme = "dark" if persona and persona.theme == "dark" else "light"
+    reduced_motion = "reduce" if persona and persona.motion == "minimal" else "no-preference"
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=HEADLESS)
         try:
-            page = await browser.new_page(viewport=VIEWPORT)
+            page = await browser.new_page(
+                viewport=VIEWPORT, color_scheme=color_scheme, reduced_motion=reduced_motion,
+            )
+            network = NetworkActivity(page)
             if persona:
                 await simulate_device(page, persona.device, persona.connection)
-            await page.goto(url, wait_until="load", timeout=TIMEOUT_MS)
+            started = time.perf_counter()
+            await page.goto(url, wait_until="commit", timeout=TIMEOUT_MS)  # settle() waits for the rest
+            waited = await settle(page, network, started)  # seconds the page took after the last action
+            if persona:
+                first_look = await measure_appearance(page, color_scheme, reduced_motion)
+                print(f"First look: {first_look}")
 
             for step in range(1, max_steps + 1):
                 screenshot, elements = await observe(page)
 
-                # A screenshot cannot show waiting, so when a new page has loaded, say how long it took.
-                load, seconds = await page_load(page)
-                load_time = f"it took {seconds:.1f} s to load" if load != last_load and seconds else ""
-                last_load = load
-                current_page = f"{page.url} ({load_time})" if load_time else page.url
+                # A screenshot cannot show waiting, so say how long the page took when a person would notice.
+                wait = describe_wait(waited)
+                current_page = f"{page.url} ({wait})" if wait else page.url
 
                 # Now that we see the new screen, note what the last action changed.
                 if history:
                     history[-1].outcome = describe_change(before_url, before_elements, page.url, elements)
-                    if load_time:
-                        history[-1].outcome += f" ({load_time})"
+                    if wait:
+                        history[-1].outcome += f" ({wait})"
                     print(f"Outcome: {history[-1].outcome}")
                     if count_repeats(history) >= REPEAT_LIMIT:
                         print(f"\nStopped: stuck, the same action changed nothing {REPEAT_LIMIT} times in a row.")
@@ -236,6 +250,7 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
                     result = await perform_action(page, elements, action)
                 except (ValueError, PlaywrightError) as error:
                     result = f"tried to {action['type']} but it failed: {error}"
+                waited = await settle(page, network)
                 print(f"Action: {result}")
                 history.append(Step(thought=decision.thought, action=result, frustration=decision.frustration))
 
