@@ -12,7 +12,8 @@ import sys
 import time
 from statistics import mean
 
-from agent import LLM, MODEL_NAME, run_agent
+from agent import run_agent
+from model import LLM, MODEL_NAME
 
 # Each task: where to start, the goal, and a piece of the final address that proves it was reached.
 TASKS = [

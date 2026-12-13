@@ -3,44 +3,39 @@ Step 3.1: optionally as a persona, on their own device and internet speed, who g
 gives up as that person would.
 Step 3.2: the browser uses the persona's dark mode and reduced-motion settings, every action is
 timed, and the first page's look is measured (brightness, dark mode, animations).
+Step 3.3: before starting, the persona gives its first impression of how the site looks.
 
 Run it:  python agent.py https://react.dev "Find the documentation page for the useState hook"
          python agent.py https://react.dev "Find the documentation page for the useState hook" --persona margaret
 
-Works with any OpenAI-compatible API. By default it uses a local Ollama model. To switch provider,
-set MODEL_BASE_URL, MODEL_API_KEY and MODEL_NAME (for example to OpenRouter, Groq or OpenAI).
+The model is set up in model.py (any OpenAI-compatible API; a local Ollama model by default).
 """
 
 import argparse
 import asyncio
-import base64
-import os
 import time
 from dataclasses import dataclass
 from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
 from actions import NetworkActivity, describe_wait, perform_action, settle
 from appearance import measure_appearance
 from capture import OUTPUT_DIR, TIMEOUT_MS, VIEWPORT, observe
 from device import simulate_device
+from impression import first_impression, print_impression, slop_check
 from marks import draw_marks
 from memory import Step, count_repeats, describe_change, format_history
+from model import LLM, image_part
 from personas import PATIENCE_LIMITS, Persona, describe_persona, load_persona
 
-MODEL_BASE_URL = os.environ.get("MODEL_BASE_URL", "http://localhost:11434/v1")
-MODEL_API_KEY = os.environ.get("MODEL_API_KEY", "ollama")  # Ollama ignores it, but the client needs one
-MODEL_NAME = os.environ.get("MODEL_NAME", "qwen3-vl:4b-instruct")
 MAX_STEPS = 15  # without a persona; a persona's patience sets its own limit
 REPEAT_LIMIT = 4  # stop as "stuck" once the same action has changed nothing this many times in a row
 FED_UP_STEPS = 2  # a persona leaves once frustration is at its limit this many steps in a row
 HEADLESS = True  # set to False to watch the browser window while the agent works
-MAX_ANSWER_TOKENS = 500  # a normal answer is ~100 tokens; this stops a model that gets stuck repeating itself
 
 SYSTEM_PROMPT = """You are a person using a website to reach a goal.
 Each turn you see a screenshot of your screen. Everything you can click has a numbered box,
@@ -112,16 +107,6 @@ class Decision(BaseModel):
     action: Click | TypeText | PressEnter | Scroll | Back | Done | GiveUp = Field(discriminator="type")
 
 
-# The token limit goes in `extra_body` as "max_tokens", because LangChain's own setting is sent
-# under a newer name that Ollama ignores.
-LLM = ChatOpenAI(
-    model=MODEL_NAME,
-    base_url=MODEL_BASE_URL,
-    api_key=SecretStr(MODEL_API_KEY),
-    extra_body={"max_tokens": MAX_ANSWER_TOKENS},
-)
-
-
 async def decide_action(
     goal: str, url: str, marked_screenshot: bytes, elements: list[dict], history: list[Step],
     persona: Persona | None = None,
@@ -129,7 +114,6 @@ async def decide_action(
     """Ask the model for the next action, given the goal, the screen, what was done so far and who is browsing."""
     element_list = "\n".join(f'[{e["id"]}] {e["kind"]} "{e["text"]}"' for e in elements) or "(none)"
     steps_so_far = format_history(history)
-    image = base64.b64encode(marked_screenshot).decode("ascii")
 
     message = HumanMessage(content=[
         {"type": "text", "text": (
@@ -137,7 +121,7 @@ async def decide_action(
             f"Steps so far (what you did -> what happened):\n{steps_so_far}\n\n"
             f"Clickable elements:\n{element_list}"
         )},
-        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image}"}},
+        image_part(marked_screenshot),
     ])
 
     # The model must answer with JSON matching `Decision`, so we never parse free text. An `id` may
@@ -208,6 +192,9 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
             if persona:
                 first_look = await measure_appearance(page, color_scheme, reduced_motion)
                 print(f"First look: {first_look}")
+                clean_screenshot = await page.screenshot()
+                impression = await first_impression(persona, clean_screenshot, first_look, waited)
+                print_impression(impression, await slop_check(clean_screenshot))
 
             for step in range(1, max_steps + 1):
                 screenshot, elements = await observe(page)
