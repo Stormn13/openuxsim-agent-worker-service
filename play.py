@@ -1,7 +1,7 @@
 """Step 2.1: drive a browser by hand, using the same actions the agent will use.
 
 Run it:  python play.py https://react.dev
-Then type commands:  click 7 | type 3 hello world | scroll down | scroll up | back | quit
+Then type commands:  click 7 | type 3 hello world | enter | scroll down | scroll up | back | quit
 """
 
 import asyncio
@@ -15,7 +15,7 @@ from capture import OUTPUT_DIR, TIMEOUT_MS, VIEWPORT, observe
 from marks import draw_marks
 
 HEADLESS = True  # set to False to watch the browser window while you play
-HELP = "Commands: click <n> | type <n> <text> | scroll down | scroll up | back | quit"
+HELP = "Commands: click <n> | type <n> <text> | enter | scroll down | scroll up | back | quit"
 
 
 async def play(url: str) -> None:
@@ -53,6 +53,8 @@ async def play(url: str) -> None:
                         action = {"type": "click", "id": int(words[1])}
                     elif words[0] == "type" and len(words) >= 3:
                         action = {"type": "type", "id": int(words[1]), "text": " ".join(words[2:])}
+                    elif words[0] == "enter":
+                        action = {"type": "press_enter"}
                     elif words[0] == "scroll" and len(words) == 2:
                         action = {"type": "scroll", "direction": words[1]}
                     elif words[0] == "back":

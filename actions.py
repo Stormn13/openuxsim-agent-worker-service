@@ -1,4 +1,4 @@
-"""Step 2.1: the actions an agent can take on a page: click, type, scroll, go back.
+"""Step 2.1: the actions an agent can take on a page: click, type, press Enter, scroll, go back.
 
 An action is a small dict, for example {"type": "click", "id": 7}. Later the model will answer
 in exactly this shape, so whoever decides (a person now, a model later) uses the same hands.
@@ -54,6 +54,11 @@ async def perform_action(page: Page, elements: list[dict], action: dict) -> str:
             description = f'typed "{action["text"]}" into {label}'
         else:
             description = f"clicked {label}"
+
+    elif kind == "press_enter":
+        # Goes to whatever has the cursor: submits a search box or form, or presses a selected button.
+        await page.keyboard.press("Enter")
+        description = "pressed Enter"
 
     elif kind == "scroll":
         if action["direction"] not in ("up", "down"):

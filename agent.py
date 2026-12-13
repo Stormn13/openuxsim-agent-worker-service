@@ -40,6 +40,7 @@ Choose exactly one action per turn:
 - click: click element `id`
 - type: type `text`. Give the `id` of a text field to click it first, or leave `id` empty
   to type where the cursor already is (for example right after clicking a field)
+- press_enter: press the Enter key, for example to search after typing in a search box
 - scroll: scroll `direction` "up" or "down" to see more of the page
 - back: go back to the previous page
 - done: the goal is reached
@@ -64,6 +65,10 @@ class TypeText(BaseModel):
     id: int | None = Field(default=None, description="Field to click first; empty = where the cursor is")
 
 
+class PressEnter(BaseModel):
+    type: Literal["press_enter"]
+
+
 class Scroll(BaseModel):
     type: Literal["scroll"]
     direction: Literal["up", "down"]
@@ -85,7 +90,7 @@ class Decision(BaseModel):
     """The model's answer for one step. `thought` comes first so the model reasons before it chooses."""
 
     thought: str = Field(description="What you see and why you choose this action")
-    action: Click | TypeText | Scroll | Back | Done | GiveUp = Field(discriminator="type")
+    action: Click | TypeText | PressEnter | Scroll | Back | Done | GiveUp = Field(discriminator="type")
 
 
 # The token limit goes in `extra_body` as "max_tokens", because LangChain's own setting is sent
