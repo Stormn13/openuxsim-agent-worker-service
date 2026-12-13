@@ -18,6 +18,8 @@ class Step:
     action: str  # what was done, for example 'clicked [3] link "Learn"'
     outcome: str = ""  # what happened, filled in once we have seen the next screen
     frustration: int = 0  # how frustrated the persona felt when choosing it (0 calm, 10 about to leave)
+    url: str = ""  # the page it was chosen on (step 3.4, for the report)
+    wait_seconds: float = 0.0  # how long the page was busy after it (step 3.4, for the report)
 
 
 def describe_change(old_url: str, old_elements: list[dict], new_url: str, new_elements: list[dict]) -> str:

@@ -3,7 +3,8 @@
 Two model calls, both with a clean screenshot (no numbered boxes, which would spoil the look):
 - first_impression(): the persona rates the look against its own taste, also given what a still
   screenshot cannot show, measured in step 3.2: whether the site follows the computer's dark mode,
-  what is moving, and how long the page took to load.
+  what is moving, and how long the page took to load. A bad first impression makes the persona
+  start the task slightly annoyed (starting_frustration).
 - slop_check(): a neutral design check, with no persona, of whether the page looks like a generic
   AI-generated template. It is kept apart because a persona who dislikes a site calls it slop.
 """
@@ -14,6 +15,9 @@ from pydantic import BaseModel, Field
 from appearance import Appearance
 from model import LLM, image_part
 from personas import Persona, describe_persona
+
+CALM_FROM = 6  # a first impression this good (overall) or better starts the task calm
+MAX_START_FRUSTRATION = 4  # the most a bad first impression alone can annoy someone ("a small annoyance")
 
 THEME_TEXT = {
     "light": "You prefer light pages: dark text on a light background.",
@@ -122,6 +126,19 @@ async def slop_check(screenshot: bytes) -> SlopCheck:
     model = LLM.with_structured_output(SlopCheck, method="json_schema").with_retry(stop_after_attempt=3)
     result = await model.ainvoke([SystemMessage(content=SLOP_PROMPT), message])
     return SlopCheck.model_validate(result)
+
+
+def starting_frustration(impression: FirstImpression) -> int:
+    """How annoyed the persona is before doing anything. A site they like on sight (6 or more
+    overall) starts them calm. Below that, each point lower adds one, up to 4: disliking the look is
+    a small annoyance, never a reason to leave by itself."""
+    return min(MAX_START_FRUSTRATION, max(0, CALM_FROM - impression.overall))
+
+
+def describe_first_impression(impression: FirstImpression) -> str:
+    """The first impression as one line for the persona to remember on every step of the task."""
+    return (f"Your first impression of how this site looks was {impression.overall}/10 overall, "
+            f"so you started the visit at frustration {starting_frustration(impression)}/10.")
 
 
 def print_impression(impression: FirstImpression, slop: SlopCheck) -> None:

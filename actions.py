@@ -70,7 +70,7 @@ async def settle(page: Page, network: NetworkActivity, started: float | None = N
             break
         await page.wait_for_timeout(100)
     busy_until = time.perf_counter() if network.running else network.last_change
-    return min(max(busy_until - started, 0.0), MAX_WAIT_S)
+    return min(max(busy_until - started, 0.0), float(MAX_WAIT_S))
 
 
 def describe_wait(seconds: float) -> str:

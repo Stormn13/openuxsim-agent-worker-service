@@ -3,7 +3,9 @@ Step 3.1: optionally as a persona, on their own device and internet speed, who g
 gives up as that person would.
 Step 3.2: the browser uses the persona's dark mode and reduced-motion settings, every action is
 timed, and the first page's look is measured (brightness, dark mode, animations).
-Step 3.3: before starting, the persona gives its first impression of how the site looks.
+Step 3.3: before starting, the persona gives its first impression of how the site looks, and a bad
+one makes it start the task slightly annoyed.
+Step 3.4: afterwards the persona reviews the whole visit, and the run is saved to output/report.json.
 
 Run it:  python agent.py https://react.dev "Find the documentation page for the useState hook"
          python agent.py https://react.dev "Find the documentation page for the useState hook" --persona margaret
@@ -26,16 +28,22 @@ from actions import NetworkActivity, describe_wait, perform_action, settle
 from appearance import measure_appearance
 from capture import OUTPUT_DIR, TIMEOUT_MS, VIEWPORT, observe
 from device import simulate_device
-from impression import first_impression, print_impression, slop_check
+from impression import describe_first_impression, first_impression, print_impression, slop_check
 from marks import draw_marks
 from memory import Step, count_repeats, describe_change, format_history
 from model import LLM, image_part
 from personas import PATIENCE_LIMITS, Persona, describe_persona, load_persona
+from review import final_review, measure_visit, print_review, save_report
 
 MAX_STEPS = 15  # without a persona; a persona's patience sets its own limit
 REPEAT_LIMIT = 4  # stop as "stuck" once the same action has changed nothing this many times in a row
 FED_UP_STEPS = 2  # a persona leaves once frustration is at its limit this many steps in a row
 HEADLESS = True  # set to False to watch the browser window while the agent works
+FINAL_ACTIONS = {  # how the last step is written in the diary and the report, by how the run ended
+    "done": "said the goal was reached",
+    "give_up": "gave up",
+    "frustrated": "left the website, too frustrated",
+}
 
 SYSTEM_PROMPT = """You are a person using a website to reach a goal.
 Each turn you see a screenshot of your screen. Everything you can click has a numbered box,
@@ -109,15 +117,17 @@ class Decision(BaseModel):
 
 async def decide_action(
     goal: str, url: str, marked_screenshot: bytes, elements: list[dict], history: list[Step],
-    persona: Persona | None = None,
+    persona: Persona | None = None, first_feeling: str = "",
 ) -> Decision:
-    """Ask the model for the next action, given the goal, the screen, what was done so far and who is browsing."""
+    """Ask the model for the next action, given the goal, the screen, what was done so far and who is
+    browsing. `first_feeling` is the persona's first impression in one line (empty without one)."""
     element_list = "\n".join(f'[{e["id"]}] {e["kind"]} "{e["text"]}"' for e in elements) or "(none)"
     steps_so_far = format_history(history)
+    mood = f"{first_feeling}\n" if first_feeling else ""
 
     message = HumanMessage(content=[
         {"type": "text", "text": (
-            f"Goal: {goal}\nCurrent page: {url}\n\n"
+            f"Goal: {goal}\nCurrent page: {url}\n\n{mood}"
             f"Steps so far (what you did -> what happened):\n{steps_so_far}\n\n"
             f"Clickable elements:\n{element_list}"
         )},
@@ -156,7 +166,9 @@ class RunResult:
 
 async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunResult:
     """Open `url` and let the model drive: observe, decide, act, until done, give up, frustrated,
-    stuck or the step limit. A persona's patience sets the step limit and the frustration it quits at."""
+    stuck or the step limit. A persona's patience sets the step limit and the frustration it quits at.
+    Afterwards a persona reviews the visit, and everything is saved to output/report.json."""
+    run_started = time.perf_counter()
     max_steps, quit_at = MAX_STEPS, None  # without a persona: no frustration limit
     if persona:
         limits = PATIENCE_LIMITS[persona.patience]
@@ -172,6 +184,9 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
     before_url = ""  # the screen the last action was chosen on, to see what that action changed
     before_elements: list[dict] = []
     fed_up = 0  # steps in a row with frustration at the persona's limit
+    status = "step_limit"  # how the run ended; the loop changes it when it ends early
+    first_look = impression = slop = None  # what the persona thought at first sight
+    first_feeling = ""
 
     # The persona's computer settings that websites can read. A theme of "any" gets the usual default.
     color_scheme = "dark" if persona and persona.theme == "dark" else "light"
@@ -189,12 +204,16 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
             started = time.perf_counter()
             await page.goto(url, wait_until="commit", timeout=TIMEOUT_MS)  # settle() waits for the rest
             waited = await settle(page, network, started)  # seconds the page took after the last action
+            first_load = waited
             if persona:
                 first_look = await measure_appearance(page, color_scheme, reduced_motion)
                 print(f"First look: {first_look}")
                 clean_screenshot = await page.screenshot()
                 impression = await first_impression(persona, clean_screenshot, first_look, waited)
-                print_impression(impression, await slop_check(clean_screenshot))
+                slop = await slop_check(clean_screenshot)
+                print_impression(impression, slop)
+                first_feeling = describe_first_impression(impression)
+                print(first_feeling)
 
             for step in range(1, max_steps + 1):
                 screenshot, elements = await observe(page)
@@ -211,26 +230,31 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
                     print(f"Outcome: {history[-1].outcome}")
                     if count_repeats(history) >= REPEAT_LIMIT:
                         print(f"\nStopped: stuck, the same action changed nothing {REPEAT_LIMIT} times in a row.")
-                        return RunResult("stuck", step - 1, page.url)
+                        status = "stuck"
+                        break
                 before_url, before_elements = page.url, elements
 
                 marked = draw_marks(screenshot, elements)
                 (OUTPUT_DIR / f"step_{step:02d}.png").write_bytes(marked)
 
-                decision = await decide_action(goal, current_page, marked, elements, history, persona)
+                decision = await decide_action(goal, current_page, marked, elements, history, persona, first_feeling)
                 print(f"\n--- Step {step}: {current_page}")
                 print(f"Thought: {decision.thought}")
                 print(f"Frustration: {decision.frustration}/10")
                 action = decision.action.model_dump()
-                if action["type"] in ("done", "give_up"):
-                    print(f"Result: {action['type']}")
-                    return RunResult(action["type"], step, page.url)
                 # Reaching the goal counts even when annoyed. Otherwise a persona leaves once it stays
                 # fed up; one high score alone is often just the model being noisy.
                 fed_up = fed_up + 1 if quit_at is not None and decision.frustration >= quit_at else 0
-                if fed_up >= FED_UP_STEPS:
+                ending = action["type"] if action["type"] in ("done", "give_up") else None
+                if not ending and fed_up >= FED_UP_STEPS:
                     print(f"\nStopped: too frustrated (at or above {quit_at}/10 for {FED_UP_STEPS} steps), so they left.")
-                    return RunResult("frustrated", step, page.url)
+                    ending = "frustrated"
+                if ending:
+                    print(f"Result: {ending}")
+                    status = ending
+                    history.append(Step(thought=decision.thought, action=FINAL_ACTIONS[ending],
+                                        frustration=decision.frustration, url=page.url))
+                    break
 
                 # A failed action (no cursor in a field, say) is reported back to the model, not fatal.
                 try:
@@ -239,12 +263,30 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
                     result = f"tried to {action['type']} but it failed: {error}"
                 waited = await settle(page, network)
                 print(f"Action: {result}")
-                history.append(Step(thought=decision.thought, action=result, frustration=decision.frustration))
-
-            print(f"\nStopped: reached the limit of {max_steps} steps.")
-            return RunResult("step_limit", max_steps, page.url)
+                history.append(Step(thought=decision.thought, action=result, frustration=decision.frustration,
+                                    url=before_url, wait_seconds=round(waited, 1)))
+            else:
+                print(f"\nStopped: reached the limit of {max_steps} steps.")
+            final_url = page.url
         finally:
             await browser.close()
+
+    # Looking back on the visit needs no browser. A failed review should not lose the rest of the report.
+    visit = measure_visit(history, first_load)
+    review = None
+    if persona:
+        try:
+            review = await final_review(persona, goal, status, history, visit, first_feeling)
+            print_review(review)
+        except Exception as error:
+            print(f"\nThe review failed: {error!r}")
+    report = save_report(
+        url=url, goal=goal, persona=persona, status=status, final_url=final_url,
+        run_seconds=time.perf_counter() - run_started, visit=visit, history=history,
+        first_look=first_look, impression=impression, slop=slop, review=review,
+    )
+    print(f"Report saved to {report}")
+    return RunResult(status, len(history), final_url)
 
 
 if __name__ == "__main__":
