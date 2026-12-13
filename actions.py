@@ -18,6 +18,12 @@ CURSOR_IN_FIELD_JS = """() => {
 }"""
 LOAD_TIMEOUT_MS = 30_000
 
+# Element kinds (from marks.py) that take typed text. A combobox is often a search box with suggestions.
+TEXT_FIELD_KINDS = {
+    "input:text", "input:search", "input:email", "input:password", "input:url", "input:tel",
+    "input:number", "textarea", "textbox", "combobox",
+}
+
 
 async def perform_action(page: Page, elements: list[dict], action: dict) -> str:
     """Carry out one action on the page and return a short description of what was done."""
@@ -25,10 +31,20 @@ async def perform_action(page: Page, elements: list[dict], action: dict) -> str:
     if kind == "type" and not action.get("text"):
         raise ValueError("type needs the text to type")
 
+    if kind == "type" and action.get("id") is None and not await page.evaluate(CURSOR_IN_FIELD_JS):
+        # No field given and the cursor is not in one. If the screen has just one text field, a person
+        # would simply click it; with several (or none) we cannot guess, so say which ones there are.
+        fields = [e for e in elements if e["kind"] in TEXT_FIELD_KINDS]
+        if len(fields) != 1:
+            numbers = ", ".join(f'[{e["id"]}]' for e in fields) or "none"
+            raise ValueError(
+                f"no text field has the cursor, so give the number of the field to type into "
+                f"(text fields on screen: {numbers})"
+            )
+        action = {**action, "id": fields[0]["id"]}
+
     if kind == "type" and action.get("id") is None:
-        # No element given: type wherever the cursor already is, like a person who just clicked a field.
-        if not await page.evaluate(CURSOR_IN_FIELD_JS):
-            raise ValueError("no text field has the cursor, so give the number of the field to type into")
+        # No element given and the cursor is in a field: type there, like a person who just clicked it.
         await page.keyboard.type(action["text"], delay=TYPING_DELAY_MS)
         description = f'typed "{action["text"]}" where the cursor was'
 

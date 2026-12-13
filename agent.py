@@ -39,7 +39,8 @@ and the same numbers are listed as text with their labels.
 Choose exactly one action per turn:
 - click: click element `id`
 - type: type `text`. Give the `id` of a text field to click it first, or leave `id` empty
-  to type where the cursor already is (for example right after clicking a field)
+  to type where the cursor already is (for example right after clicking a field), or into the
+  only text field on screen
 - press_enter: press the Enter key, for example to search after typing in a search box
 - scroll: scroll `direction` "up" or "down" to see more of the page
 - back: go back to the previous page
