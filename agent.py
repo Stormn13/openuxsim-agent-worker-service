@@ -8,6 +8,7 @@ one makes it start the task slightly annoyed.
 Step 3.4: afterwards the persona reviews the whole visit, and the run is saved to output/report.json.
 Step 4.1: what was on screen at every step is kept in the report, to check the persona's claims against.
 Step 4.2: what the review says the site lacks is looked for in that record.
+Step 4.3: the report lists the problems found, each put down to the site, the agent or unclear.
 
 Run it:  python agent.py https://react.dev "Find the documentation page for the useState hook"
          python agent.py https://react.dev "Find the documentation page for the useState hook" --persona margaret
@@ -36,7 +37,8 @@ from marks import draw_marks
 from memory import Step, count_repeats, describe_change, format_history
 from model import LLM, image_part
 from personas import PATIENCE_LIMITS, Persona, describe_persona, load_persona
-from review import final_review, measure_visit, print_review, save_report
+from problems import print_problems
+from review import REPORT_FILE, final_review, measure_visit, print_review, save_report
 
 MAX_STEPS = 15  # without a persona; a persona's patience sets its own limit
 REPEAT_LIMIT = 4  # stop as "stuck" once the same action has changed nothing this many times in a row
@@ -297,7 +299,8 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
         run_seconds=time.perf_counter() - run_started, visit=visit, history=history, screens=screens,
         first_look=first_look, impression=impression, slop=slop, review=review, claims=claims,
     )
-    print(f"Report saved to {report}")
+    print_problems(report["problems"])
+    print(f"Report saved to {REPORT_FILE}")
     return RunResult(status, len(history), final_url)
 
 

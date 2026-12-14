@@ -20,6 +20,7 @@ from impression import FirstImpression, SlopCheck, starting_frustration
 from memory import NO_CHANGE, Step
 from model import LLM, MODEL_NAME
 from personas import Persona, describe_persona
+from problems import find_problems
 
 REPORT_FILE = OUTPUT_DIR / "report.json"
 REVIEW_THOUGHT_CHARS = 150  # each step's thought is cut to this, so a long visit still fits the prompt
@@ -127,8 +128,9 @@ def save_report(
     visit: Visit, history: list[Step], screens: list[dict], first_look: Appearance | None = None,
     impression: FirstImpression | None = None, slop: SlopCheck | None = None, review: FinalReview | None = None,
     claims: list[dict] | None = None,
-) -> Path:
-    """Write everything the run found to output/report.json. The parts that need a persona are null without one."""
+) -> dict:
+    """Write everything the run found to output/report.json, and return it. The parts that need a
+    persona are null without one."""
     report = {
         "url": url,
         "goal": goal,
@@ -146,8 +148,9 @@ def save_report(
         "steps": [{"step": number, **asdict(step)} for number, step in enumerate(history, start=1)],
         "review": review.model_dump() if review else None,
         "claims": claims,  # what the review says the site lacks, and whether it was on screen (step 4.2)
-        "screens": screens,  # what was on screen at each step (step 4.1); last, because it is long
     }
+    report["problems"] = find_problems(report)  # step 4.3: worked out from everything above
+    report["screens"] = screens  # what was on screen at each step (step 4.1); last, because it is long
     OUTPUT_DIR.mkdir(exist_ok=True)
     REPORT_FILE.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    return REPORT_FILE
+    return report
