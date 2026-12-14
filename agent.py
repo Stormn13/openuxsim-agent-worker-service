@@ -7,6 +7,7 @@ Step 3.3: before starting, the persona gives its first impression of how the sit
 one makes it start the task slightly annoyed.
 Step 3.4: afterwards the persona reviews the whole visit, and the run is saved to output/report.json.
 Step 4.1: what was on screen at every step is kept in the report, to check the persona's claims against.
+Step 4.2: what the review says the site lacks is looked for in that record.
 
 Run it:  python agent.py https://react.dev "Find the documentation page for the useState hook"
          python agent.py https://react.dev "Find the documentation page for the useState hook" --persona margaret
@@ -29,7 +30,7 @@ from actions import NetworkActivity, describe_wait, perform_action, settle
 from appearance import measure_appearance
 from capture import OUTPUT_DIR, TIMEOUT_MS, VIEWPORT, observe
 from device import simulate_device
-from factcheck import record_screen
+from factcheck import check_claims, extract_claims, print_claims, record_screen
 from impression import describe_first_impression, first_impression, print_impression, slop_check
 from marks import draw_marks
 from memory import Step, count_repeats, describe_change, format_history
@@ -284,10 +285,17 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
             print_review(review)
         except Exception as error:
             print(f"\nThe review failed: {error!r}")
+    claims = None
+    if review:
+        try:
+            claims = check_claims(await extract_claims(review), screens)
+            print_claims(claims)
+        except Exception as error:
+            print(f"\nChecking the review's claims failed: {error!r}")
     report = save_report(
         url=url, goal=goal, persona=persona, status=status, final_url=final_url,
         run_seconds=time.perf_counter() - run_started, visit=visit, history=history, screens=screens,
-        first_look=first_look, impression=impression, slop=slop, review=review,
+        first_look=first_look, impression=impression, slop=slop, review=review, claims=claims,
     )
     print(f"Report saved to {report}")
     return RunResult(status, len(history), final_url)
