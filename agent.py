@@ -9,9 +9,12 @@ Step 3.4: afterwards the persona reviews the whole visit, and the run is saved t
 Step 4.1: what was on screen at every step is kept in the report, to check the persona's claims against.
 Step 4.2: what the review says the site lacks is looked for in that record.
 Step 4.3: the report lists the problems found, each put down to the site, the agent or unclear.
+Step 6.1: another program can run it: --out says where this run's files go, and --persona-file gives
+a persona of its own as JSON (such as one made in the dashboard).
 
 Run it:  python agent.py https://react.dev "Find the documentation page for the useState hook"
          python agent.py https://react.dev "Find the documentation page for the useState hook" --persona margaret
+         python agent.py https://react.dev "Find the useState docs" --persona-file tom.json --out runs/7/tom
 
 The model is set up in model.py (any OpenAI-compatible API; a local Ollama model by default).
 """
@@ -20,6 +23,7 @@ import argparse
 import asyncio
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -36,9 +40,9 @@ from impression import describe_first_impression, first_impression, print_impres
 from marks import draw_marks
 from memory import Step, count_repeats, describe_change, format_history
 from model import LLM, image_part
-from personas import PATIENCE_LIMITS, Persona, describe_persona, load_persona
+from personas import PATIENCE_LIMITS, Persona, describe_persona, load_persona, read_persona_file
 from problems import print_problems
-from review import REPORT_FILE, final_review, measure_visit, print_review, save_report
+from review import REPORT_NAME, final_review, measure_visit, print_review, save_report
 
 MAX_STEPS = 15  # without a persona; a persona's patience sets its own limit
 REPEAT_LIMIT = 4  # stop as "stuck" once the same action has changed nothing this many times in a row
@@ -169,10 +173,11 @@ class RunResult:
     url: str  # the page the agent ended on
 
 
-async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunResult:
+async def run_agent(url: str, goal: str, persona: Persona | None = None, out_dir: Path = OUTPUT_DIR) -> RunResult:
     """Open `url` and let the model drive: observe, decide, act, until done, give up, frustrated,
     stuck or the step limit. A persona's patience sets the step limit and the frustration it quits at.
-    Afterwards a persona reviews the visit, and everything is saved to output/report.json."""
+    Afterwards a persona reviews the visit, and everything is saved to `out_dir`: a screenshot of
+    each step and report.json."""
     run_started = time.perf_counter()
     max_steps, quit_at = MAX_STEPS, None  # without a persona: no frustration limit
     if persona:
@@ -182,8 +187,8 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
               f"patience {persona.patience} (quits at frustration {quit_at} or after {max_steps} steps), "
               f"{persona.device} computer, {persona.connection} internet, "
               f"{persona.theme} theme, {persona.motion} motion")
-    OUTPUT_DIR.mkdir(exist_ok=True)
-    for old in OUTPUT_DIR.glob("step_*.png"):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old in out_dir.glob("step_*.png"):  # from an earlier run into the same folder
         old.unlink()
     history: list[Step] = []
     screens: list[dict] = []  # what was on screen at each step, to check the persona's claims against
@@ -242,7 +247,7 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
                 screens.append(record_screen(step, page.url, elements))
 
                 marked = draw_marks(screenshot, elements)
-                (OUTPUT_DIR / f"step_{step:02d}.png").write_bytes(marked)
+                (out_dir / f"step_{step:02d}.png").write_bytes(marked)
 
                 decision = await decide_action(goal, current_page, marked, elements, history, persona, first_feeling)
                 print(f"\n--- Step {step}: {current_page}")
@@ -297,10 +302,10 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
     report = save_report(
         url=url, goal=goal, persona=persona, status=status, final_url=final_url,
         run_seconds=time.perf_counter() - run_started, visit=visit, history=history, screens=screens,
-        first_look=first_look, impression=impression, slop=slop, review=review, claims=claims,
+        first_look=first_look, impression=impression, slop=slop, review=review, claims=claims, out_dir=out_dir,
     )
     print_problems(report["problems"])
-    print(f"Report saved to {REPORT_FILE}")
+    print(f"Report saved to {out_dir / REPORT_NAME}")
     return RunResult(status, len(history), final_url)
 
 
@@ -308,6 +313,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Let a model browse a website to reach a goal.")
     parser.add_argument("url", help="where to start, e.g. https://react.dev")
     parser.add_argument("goal", help='what to achieve, e.g. "Find the useState docs"')
-    parser.add_argument("--persona", help="name of a persona in personas.json, e.g. margaret")
+    who = parser.add_mutually_exclusive_group()  # one persona, by either name or file, or none
+    who.add_argument("--persona", help="name of a persona in personas.json, e.g. margaret")
+    who.add_argument("--persona-file", type=Path, help="a persona of its own, as a JSON file")
+    parser.add_argument("--out", type=Path, default=OUTPUT_DIR, help="folder for this run's files (default: output)")
     args = parser.parse_args()
-    asyncio.run(run_agent(args.url, args.goal, load_persona(args.persona) if args.persona else None))
+    if args.persona_file:
+        chosen = read_persona_file(args.persona_file)
+    else:
+        chosen = load_persona(args.persona) if args.persona else None
+    asyncio.run(run_agent(args.url, args.goal, chosen, args.out))

@@ -22,7 +22,7 @@ from model import LLM, MODEL_NAME
 from personas import Persona, describe_persona
 from problems import find_problems
 
-REPORT_FILE = OUTPUT_DIR / "report.json"
+REPORT_NAME = "report.json"  # written into the run's output folder
 REVIEW_THOUGHT_CHARS = 150  # each step's thought is cut to this, so a long visit still fits the prompt
 
 ENDINGS = {
@@ -127,10 +127,10 @@ def save_report(
     *, url: str, goal: str, persona: Persona | None, status: str, final_url: str, run_seconds: float,
     visit: Visit, history: list[Step], screens: list[dict], first_look: Appearance | None = None,
     impression: FirstImpression | None = None, slop: SlopCheck | None = None, review: FinalReview | None = None,
-    claims: list[dict] | None = None,
+    claims: list[dict] | None = None, out_dir: Path = OUTPUT_DIR,
 ) -> dict:
-    """Write everything the run found to output/report.json, and return it. The parts that need a
-    persona are null without one."""
+    """Write everything the run found to report.json in `out_dir`, and return it. The parts that need
+    a persona are null without one."""
     report = {
         "url": url,
         "goal": goal,
@@ -151,6 +151,6 @@ def save_report(
     }
     report["problems"] = find_problems(report)  # step 4.3: worked out from everything above
     report["screens"] = screens  # what was on screen at each step (step 4.1); last, because it is long
-    OUTPUT_DIR.mkdir(exist_ok=True)
-    REPORT_FILE.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / REPORT_NAME).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     return report

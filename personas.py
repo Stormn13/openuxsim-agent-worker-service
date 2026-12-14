@@ -58,6 +58,12 @@ def load_persona(name: str) -> Persona:
     raise ValueError(f'No persona called "{name}" in {PERSONAS_FILE.name}')
 
 
+def read_persona_file(path: Path) -> Persona:
+    """Step 6.1: read a persona from a JSON file of its own, such as one made in the dashboard. It has
+    the same fields as an entry in personas.json, and is checked the same way."""
+    return Persona.model_validate_json(path.read_text(encoding="utf-8"))
+
+
 def describe_persona(persona: Persona) -> str:
     """Write the persona as instructions for the model: who it is and how it behaves online."""
     return (
