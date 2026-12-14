@@ -124,7 +124,7 @@ def print_review(review: FinalReview) -> None:
 
 def save_report(
     *, url: str, goal: str, persona: Persona | None, status: str, final_url: str, run_seconds: float,
-    visit: Visit, history: list[Step], first_look: Appearance | None = None,
+    visit: Visit, history: list[Step], screens: list[dict], first_look: Appearance | None = None,
     impression: FirstImpression | None = None, slop: SlopCheck | None = None, review: FinalReview | None = None,
 ) -> Path:
     """Write everything the run found to output/report.json. The parts that need a persona are null without one."""
@@ -144,6 +144,7 @@ def save_report(
         "slop_check": {"score": slop.score, "signs": slop.signs} if slop else None,
         "steps": [{"step": number, **asdict(step)} for number, step in enumerate(history, start=1)],
         "review": review.model_dump() if review else None,
+        "screens": screens,  # what was on screen at each step (step 4.1); last, because it is long
     }
     OUTPUT_DIR.mkdir(exist_ok=True)
     REPORT_FILE.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")

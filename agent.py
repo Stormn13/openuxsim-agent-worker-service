@@ -6,6 +6,7 @@ timed, and the first page's look is measured (brightness, dark mode, animations)
 Step 3.3: before starting, the persona gives its first impression of how the site looks, and a bad
 one makes it start the task slightly annoyed.
 Step 3.4: afterwards the persona reviews the whole visit, and the run is saved to output/report.json.
+Step 4.1: what was on screen at every step is kept in the report, to check the persona's claims against.
 
 Run it:  python agent.py https://react.dev "Find the documentation page for the useState hook"
          python agent.py https://react.dev "Find the documentation page for the useState hook" --persona margaret
@@ -28,6 +29,7 @@ from actions import NetworkActivity, describe_wait, perform_action, settle
 from appearance import measure_appearance
 from capture import OUTPUT_DIR, TIMEOUT_MS, VIEWPORT, observe
 from device import simulate_device
+from factcheck import record_screen
 from impression import describe_first_impression, first_impression, print_impression, slop_check
 from marks import draw_marks
 from memory import Step, count_repeats, describe_change, format_history
@@ -181,6 +183,7 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
     for old in OUTPUT_DIR.glob("step_*.png"):
         old.unlink()
     history: list[Step] = []
+    screens: list[dict] = []  # what was on screen at each step, to check the persona's claims against
     before_url = ""  # the screen the last action was chosen on, to see what that action changed
     before_elements: list[dict] = []
     fed_up = 0  # steps in a row with frustration at the persona's limit
@@ -233,6 +236,7 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
                         status = "stuck"
                         break
                 before_url, before_elements = page.url, elements
+                screens.append(record_screen(step, page.url, elements))
 
                 marked = draw_marks(screenshot, elements)
                 (OUTPUT_DIR / f"step_{step:02d}.png").write_bytes(marked)
@@ -282,7 +286,7 @@ async def run_agent(url: str, goal: str, persona: Persona | None = None) -> RunR
             print(f"\nThe review failed: {error!r}")
     report = save_report(
         url=url, goal=goal, persona=persona, status=status, final_url=final_url,
-        run_seconds=time.perf_counter() - run_started, visit=visit, history=history,
+        run_seconds=time.perf_counter() - run_started, visit=visit, history=history, screens=screens,
         first_look=first_look, impression=impression, slop=slop, review=review,
     )
     print(f"Report saved to {report}")
