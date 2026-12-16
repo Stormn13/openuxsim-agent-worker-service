@@ -16,14 +16,21 @@ MODEL_API_KEY = os.environ.get("MODEL_API_KEY", "ollama")  # Ollama ignores it, 
 MODEL_NAME = os.environ.get("MODEL_NAME", "qwen3-vl:4b-instruct")
 MAX_ANSWER_TOKENS = 500  # a normal answer is ~100-200 tokens; this stops a model that gets stuck repeating itself
 
-# The token limit goes in `extra_body` as "max_tokens", because LangChain's own setting is sent
-# under a newer name that Ollama ignores.
-LLM = ChatOpenAI(
-    model=MODEL_NAME,
-    base_url=MODEL_BASE_URL,
-    api_key=SecretStr(MODEL_API_KEY),
-    extra_body={"max_tokens": MAX_ANSWER_TOKENS},
-)
+
+def make_llm(max_tokens: int) -> ChatOpenAI:
+    """The model client, limited to `max_tokens` for its answer. A normal answer is short (LLM), but a
+    whole cohort of personas is much longer, so personas.py asks for a bigger limit."""
+    # The token limit goes in `extra_body` as "max_tokens", because LangChain's own setting is sent
+    # under a newer name that Ollama ignores.
+    return ChatOpenAI(
+        model=MODEL_NAME,
+        base_url=MODEL_BASE_URL,
+        api_key=SecretStr(MODEL_API_KEY),
+        extra_body={"max_tokens": max_tokens},
+    )
+
+
+LLM = make_llm(MAX_ANSWER_TOKENS)
 
 
 def image_part(png: bytes) -> dict:

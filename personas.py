@@ -1,16 +1,34 @@
 """Step 3.1: personas. Who is browsing: their background, how confident and patient they are,
 and their visual taste. The agent acts, gets frustrated and gives up as this person would.
 
-Personas live in personas.json. Later a Scout agent will write them for each site in the same shape.
+Personas live in personas.json. Step 6.6: the model writes personas for an audience when asked
+(generate_personas), and the command line prints them as JSON for the dashboard.
+
+Run it:  python personas.py "Small-business owners new to online banking" --count 3
 """
 
+import argparse
+import asyncio
 import json
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import BaseModel, Field
+
+from model import make_llm
 
 PERSONAS_FILE = Path(__file__).parent / "personas.json"
+MAX_PERSONAS = 8  # same limit as the dashboard and the run orchestrator
+GENERATION_TOKENS = 4000  # room for a whole cohort of personas, not just one short answer
+
+GENERATION_PROMPT = """You are a UX researcher choosing the people who will test a website.
+Write exactly {count} personas: realistic individuals who belong to the audience you are given.
+
+Make them clearly different from one another: vary their age, background, habits, tech comfort,
+patience, computer speed, internet speed, light or dark mode, animation preference and visual taste.
+Give them everyday names and make each one a whole person, not a stereotype.
+Fill in every field, choosing only the options the schema lists."""
 
 # How patience shows up in a run: the frustration (0-10) at which the person quits, and how many
 # steps they will try at most.
@@ -50,6 +68,12 @@ class Persona(BaseModel):
     visual_taste: str  # used from step 3.3, when the persona rates how the site looks
 
 
+class Cohort(BaseModel):
+    """The model's answer for generate_personas: the whole group of personas at once."""
+
+    personas: list[Persona] = Field(min_length=1, max_length=MAX_PERSONAS, description="The personas, all different")
+
+
 def load_persona(name: str) -> Persona:
     """Find a persona in personas.json by name (any capitalisation)."""
     for data in json.loads(PERSONAS_FILE.read_text(encoding="utf-8")):
@@ -73,3 +97,31 @@ def describe_persona(persona: Persona) -> str:
         f"{PATIENCE_TEXT[persona.patience]}\n"
         "Stay in character: act as this person would, even where an expert would act differently."
     )
+
+
+async def generate_personas(audience: str, count: int) -> list[Persona]:
+    """Step 6.6: ask the model for `count` personas who represent `audience` (who the website is for).
+    The model answers with the whole cohort, checked against Persona, so a broken answer is retried
+    rather than passed on. If it writes fewer than asked, the shorter list is returned as it is."""
+    model = make_llm(GENERATION_TOKENS).with_structured_output(Cohort, method="json_schema")
+    result = await model.with_retry(stop_after_attempt=3).ainvoke([
+        SystemMessage(content=GENERATION_PROMPT.format(count=count)),
+        HumanMessage(content=f"Who the website is for:\n{audience}"),
+    ])
+    return Cohort.model_validate(result).personas[:count]
+
+
+def main() -> None:
+    """Step 6.6: command-line wrapper. Print `count` personas for an audience as a JSON list, so the
+    run orchestrator (or any other program) can hand them to the dashboard."""
+    parser = argparse.ArgumentParser(description="Make personas for an audience of a website.")
+    parser.add_argument("audience", help='who the website is for, e.g. "Small-business owners new to online banking"')
+    parser.add_argument("--count", type=int, default=3, help="how many personas to make (default: 3)")
+    args = parser.parse_args()
+    count = max(1, min(args.count, MAX_PERSONAS))
+    personas = asyncio.run(generate_personas(args.audience, count))
+    print(json.dumps([persona.model_dump() for persona in personas], indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
