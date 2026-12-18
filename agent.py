@@ -159,11 +159,18 @@ async def decide_action(
         schema["properties"]["action"]["discriminator"]["mapping"].pop("click")
         schema["$defs"]["TypeText"]["properties"]["id"]["anyOf"] = [{"type": "null"}]
 
-    # Small models sometimes ramble or break the format, so retry up to 3 times.
-    model = LLM.with_structured_output(schema, method="json_schema").with_retry(stop_after_attempt=3)
+    # Small models sometimes ramble, hit the token limit or break the format, so retry up to 3 times.
+    model = LLM.with_structured_output(schema, method="json_schema")
     instructions = f"{describe_persona(persona)}\n\n{SYSTEM_PROMPT}" if persona else SYSTEM_PROMPT
-    result = await model.ainvoke([SystemMessage(content=instructions), message])
-    return Decision.model_validate(result)
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            result = await model.ainvoke([SystemMessage(content=instructions), message])
+            return Decision.model_validate(result)
+        except Exception as error:
+            last_error = error
+            print(f"\nThe model did not give a usable action (try {attempt + 1} of 3): {error!r}")
+    raise RuntimeError(f"The model did not give a usable action: {last_error}") from last_error
 
 
 @dataclass

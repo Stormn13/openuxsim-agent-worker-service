@@ -14,7 +14,7 @@ from pydantic import SecretStr
 MODEL_BASE_URL = os.environ.get("MODEL_BASE_URL", "http://localhost:11434/v1")
 MODEL_API_KEY = os.environ.get("MODEL_API_KEY", "ollama")  # Ollama ignores it, but the client needs one
 MODEL_NAME = os.environ.get("MODEL_NAME", "qwen3-vl:4b-instruct")
-MAX_ANSWER_TOKENS = 500  # a normal answer is ~100-200 tokens; this stops a model that gets stuck repeating itself
+MAX_ANSWER_TOKENS = 1500  # a normal answer is ~100-200 tokens; this stops a model that gets stuck repeating itself
 
 
 def make_llm(max_tokens: int) -> ChatOpenAI:
